@@ -10,11 +10,15 @@ story fine-tune trained content-only (to=user) never learns to CLOSE that forced
 so its story pours into to=self and never reaches to=user -> "the thinking block is the story
 output". This is the Wicked-Tutu-30B failure mode.
 
-THE FIX (no-thinking tunes): a training copy of the chat template that, for every assistant
-reply with no reasoning_content and recipient 'user', writes the to=self opener OUTSIDE the
-generation block (masked, matching tabby's prefill) and TRAINS '<|eom|> + to=user header +
-reply + <|eot|>'. The model learns: when generation opens in to=self, close it immediately and
-answer in to=user. Reasoning-bearing replies and tool/commentary turns are unchanged.
+THE FIX (no-thinking tunes, NO COT data added): a training copy of the chat template that, for
+every assistant reply with no reasoning_content and recipient 'user', masks the ENTIRE empty
+to=self thought channel — BOTH the opener AND the <|eom|> closer, OUTSIDE the generation block —
+and trains ONLY 'to=user header + reply + <|eot|>'. Because the empty thought is fully masked, the
+LoRA never learns to skip or empty the thought channel, so the BASE's spontaneous reasoning is
+preserved -> the finetune thinks natively on ANY stack (vLLM/llama.cpp/stock transformers/our fork),
+with the dataset unchanged. Masking <|eom|> (not training it) is essential: training it would teach
+the model to close the thought EMPTY (the Dark-Craving no-thinking bug). Reasoning/tool/commentary
+turns are unchanged.
 
 For THINKING tunes (data has reasoning_content): the official template already trains the full
 to=self(reasoning)<|eom|> -> to=user(answer)<|eot|> transition; just preserve reasoning_content
@@ -176,17 +180,20 @@ ASSIST_BRANCH = re.compile(
 )
 MARK = "TRAINING PATCH (muse_thought_fix.py)"
 
-# Two complete generation blocks: no-thinking user replies get a MASKED to=self opener
-# (tabby prefills it) then a TRAINED <|eom|> -> to=user -> body -> <|eot|>; everything else
-# (reasoning, tools, commentary) keeps the original generation block unchanged.
+# Two complete generation blocks. No-thinking user replies get the ENTIRE empty thought channel
+# MASKED (to=self opener AND <|eom|> closer, outside generation) then a TRAINED to=user answer.
+# Masking the closer is essential: training <|eom|> would teach the model to close the thought
+# EMPTY (the Dark-Craving failure). Fully masked, the LoRA never learns to skip/empty the thought,
+# so the base's spontaneous reasoning is preserved -> thinking works on ANY stack, no COT data.
+# Reasoning/tool/commentary turns keep the original generation block unchanged.
 NEW_BRANCH = """    {%- elif role == 'assistant' -%}
-        {#- __MARK__: masked empty to=self opener + trained <|eom|>->to=user for no-thinking replies -#}
+        {#- __MARK__: fully-masked empty to=self channel + trained to=user answer (no COT needed) -#}
         {%- set reasoning = message.get('reasoning_content') or message.get('reasoning') -%}
         {%- set body = render_content(message.get('content')) -%}
         {%- if not reasoning and not message.get('tool_calls') and (message.get('recipient') or 'user') == 'user' and body -%}
         {{- '<|start|>assistant to=self<|message|>' -}}
-        {%- generation %}
         {{- '<|eom|>' -}}
+        {%- generation %}
         {{- '<|start|>assistant to=user<|message|>' -}}
         {{- body -}}
         {{- '<|eot|>' -}}
